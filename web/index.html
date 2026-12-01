@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>캠퍼스 AI 도우미</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --text: #1b1f24;
+    --muted: #5b6470;
+    --border: #cfd5dd;
+    --accent: #0b57d0;
+    --accent-text: #ffffff;
+    --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121417;
+      --surface: #1c1f24;
+      --text: #e6e8eb;
+      --muted: #a0a8b3;
+      --border: #3a4048;
+      --accent: #8ab4f8;
+      --accent-text: #10213f;
+      --error: #f2a29d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, "Malgun Gothic", sans-serif;
+    line-height: 1.6;
+  }
+  main { max-width: 44rem; margin: 0 auto; padding: 2rem 1rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 1.5rem; }
+  h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+  label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+  .row { display: flex; gap: 0.5rem; }
+  input, button { font: inherit; padding: 0.6rem 0.8rem; border-radius: 0.5rem; }
+  input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
+  button {
+    border: 0;
+    background: var(--accent);
+    color: var(--accent-text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  input:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #status { color: var(--muted); margin: 0.75rem 0 0; }
+  #error { color: var(--error); margin: 0.75rem 0 0; }
+  .box, .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.9rem 1rem;
+    overflow-wrap: anywhere;
+  }
+  #answer > :first-child { margin-top: 0; }
+  #answer > :last-child { margin-bottom: 0; }
+  #answer :is(h3, h4, h5, h6) { margin: 1rem 0 0.5rem; line-height: 1.4; }
+  #answer :is(p, ul, ol, pre, blockquote, table) { margin: 0.6rem 0; }
+  #answer :is(ul, ol) { padding-left: 1.4rem; }
+  #answer a { color: var(--accent); }
+  #answer code { font-family: ui-monospace, Consolas, monospace; background: var(--bg); padding: 0.1em 0.3em; border-radius: 0.25rem; }
+  #answer pre { background: var(--bg); padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; }
+  #answer pre code { padding: 0; }
+  #answer blockquote { border-left: 3px solid var(--border); padding-left: 0.75rem; color: var(--muted); }
+  #answer .table-wrap { overflow-x: auto; }
+  #answer table { border-collapse: collapse; }
+  #answer :is(th, td) { border: 1px solid var(--border); padding: 0.3rem 0.6rem; text-align: left; overflow-wrap: normal; word-break: keep-all; }
+  #sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+  .path { margin: 0 0 0.4rem; font-weight: 600; font-size: 0.9rem; }
+  .snippet {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>캠퍼스 AI 도우미</h1>
+
+  <form id="form">
+    <label for="question">질문</label>
+    <div class="row">
+      <input id="question" name="question" type="text" required autocomplete="off"
+             enterkeyhint="send" placeholder="예: 졸업하려면 몇 학점이 필요해?">
+      <button id="submit" type="submit">질문하기</button>
+    </div>
+  </form>
+
+  <p id="status" role="status"></p>
+  <p id="error" role="alert"></p>
+
+  <section id="answer-section" aria-labelledby="answer-title" hidden>
+    <h2 id="answer-title">답변</h2>
+    <div class="box"><div id="answer"></div></div>
+  </section>
+
+  <section id="sources-section" aria-labelledby="sources-title" hidden>
+    <h2 id="sources-title">출처</h2>
+    <ul id="sources"></ul>
+  </section>
+</main>
+
+<script>
+  const API_URL = "https://24b1cewqne.execute-api.ap-northeast-2.amazonaws.com/chat";
+
+  const $ = (id) => document.getElementById(id);
+  const form = $("form");
+  const input = $("question");
+  const button = $("submit");
+
+  // 서버에서 온 문자열은 모두 textContent로만 넣는다 (HTML로 해석되지 않도록).
+  function createCard(source) {
+    const card = document.createElement("li");
+    card.className = "card";
+
+    const path = document.createElement("p");
+    path.className = "path";
+    path.textContent = `[${source.no}] ${source.uri ?? "경로 없음"}`;
+
+    const snippet = document.createElement("p");
+    snippet.className = "snippet";
+    snippet.textContent = source.snippet ?? "";
+
+    card.append(path, snippet);
+    return card;
+  }
+
+  // 마크다운 렌더러. innerHTML 없이 DOM 노드를 직접 만든다.
+  function el(tag, ...children) {
+    const node = document.createElement(tag);
+    node.append(...children);
+    return node;
+  }
+
+  // 인라인 문법: `코드`, **굵게**, *기울임*, [링크](http...)
+  function inline(text) {
+    const pattern = /`([^`]+)`|\*\*(?=\S)(.+?)(?<=\S)\*\*|\*(?=[^\s*])([^*]+?)(?<=\S)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    const nodes = [];
+    let last = 0;
+    for (const match of text.matchAll(pattern)) {
+      const [whole, code, bold, italic, label, url] = match;
+      nodes.push(text.slice(last, match.index));
+      if (code) nodes.push(el("code", code));
+      else if (bold) nodes.push(el("strong", ...inline(bold)));
+      else if (italic) nodes.push(el("em", ...inline(italic)));
+      else {
+        const link = el("a", ...inline(label));
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        nodes.push(link);
+      }
+      last = match.index + whole.length;
+    }
+    nodes.push(text.slice(last));
+    return nodes;
+  }
+
+  const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const BLOCK_START = /^\s*(#{1,6}\s|```|>|\||[-*+]\s|\d+[.)]\s|([-*_])(\s*\2){2,}\s*$)/;
+  const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+
+  // 블록 문법: 제목, 목록, 표, 코드 블록, 인용, 구분선, 문단
+  function renderMarkdown(source) {
+    const lines = source.replace(/\r\n?/g, "\n").split("\n");
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      let match;
+
+      if (!line.trim()) {
+        i++;
+      } else if (/^\s*```/.test(line)) {
+        const code = [];
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+        i++;
+        blocks.push(el("pre", el("code", code.join("\n"))));
+      } else if ((match = line.match(/^\s*(#{1,6})\s+(.*)$/))) {
+        // 페이지에 이미 h1, h2가 있으므로 h3부터 사용한다.
+        blocks.push(el(`h${Math.min(match[1].length + 2, 6)}`, ...inline(match[2])));
+        i++;
+      } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        blocks.push(el("hr"));
+        i++;
+      } else if (line.includes("|") && lines[i + 1]?.includes("|") && TABLE_RULE.test(lines[i + 1])) {
+        const row = (tag, text) => el("tr", ...cells(text).map((c) => el(tag, ...inline(c))));
+        const head = el("thead", row("th", line));
+        const body = el("tbody");
+        for (i += 2; i < lines.length && lines[i].includes("|"); i++) body.append(row("td", lines[i]));
+        const wrap = el("div", el("table", head, body));
+        wrap.className = "table-wrap";
+        blocks.push(wrap);
+      } else if (/^\s*>/.test(line)) {
+        const quoted = [];
+        for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quoted.push(lines[i].replace(/^\s*>\s?/, ""));
+        blocks.push(el("blockquote", ...renderMarkdown(quoted.join("\n"))));
+      } else if ((match = line.match(LIST_ITEM))) {
+        const indent = match[1].length;
+        const ordered = /\d/.test(match[2]);
+        const list = el(ordered ? "ol" : "ul");
+        if (ordered) list.start = parseInt(match[2], 10);
+
+        while (i < lines.length) {
+          const item = lines[i].match(LIST_ITEM);
+          if (!item || item[1].length !== indent || /\d/.test(item[2]) !== ordered) break;
+          // 더 깊게 들여쓴 줄은 이 항목의 하위 내용이다.
+          const rest = [];
+          for (i++; i < lines.length && lines[i].trim() && lines[i].search(/\S/) > indent; i++) rest.push(lines[i]);
+          const cut = Math.min(...rest.map((l) => l.search(/\S/)));
+          const children = rest.length ? renderMarkdown(rest.map((l) => l.slice(cut)).join("\n")) : [];
+          list.append(el("li", ...inline(item[3]), ...children));
+          // 항목 사이의 빈 줄은 같은 목록으로 이어 붙인다.
+          let next = i;
+          while (next < lines.length && !lines[next].trim()) next++;
+          if (lines[next]?.match(LIST_ITEM)?.[1].length === indent) i = next;
+        }
+        blocks.push(list);
+      } else {
+        const paragraph = el("p", ...inline(line.trim()));
+        for (i++; i < lines.length && lines[i].trim() && !BLOCK_START.test(lines[i]); i++) {
+          paragraph.append(el("br"), ...inline(lines[i].trim()));
+        }
+        blocks.push(paragraph);
+      }
+    }
+    return blocks;
+  }
+
+  function showResult({ answer, sources }) {
+    $("answer").replaceChildren(...renderMarkdown(answer));
+    $("answer-section").hidden = false;
+
+    const list = Array.isArray(sources) ? sources : [];
+    $("sources").replaceChildren(...list.map(createCard));
+    $("sources-section").hidden = list.length === 0;
+  }
+
+  async function ask(question) {
+    let response;
+    try {
+      response = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question })
+      });
+    } catch {
+      throw new Error("서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.");
+    }
+
+    if (!response.ok) {
+      throw new Error(`서버 오류가 발생했습니다. (HTTP ${response.status})`);
+    }
+
+    const data = await response.json().catch(() => null);
+    if (typeof data?.answer !== "string") {
+      throw new Error("서버 응답 형식이 올바르지 않습니다.");
+    }
+    return data;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+
+    const question = input.value.trim();
+    if (!question) {
+      input.value = "";
+      form.reportValidity();
+      return;
+    }
+
+    button.disabled = true;
+    $("status").textContent = "자료를 찾는 중...";
+    $("error").textContent = "";
+    $("answer-section").hidden = true;
+    $("sources-section").hidden = true;
+
+    try {
+      showResult(await ask(question));
+      $("status").textContent = "";
+    } catch (error) {
+      $("status").textContent = "";
+      $("error").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
